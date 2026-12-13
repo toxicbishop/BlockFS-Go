@@ -6,6 +6,9 @@ import (
 )
 
 const (
+	dirMode = 1 << 31
+	// Mode zero identifies a free inode, so chmod 000 needs a file marker.
+	regularMode     = 1 << 30
 	FileTypeRegular = 0
 	FileTypeDir     = 1
 	InodeSize       = 64
@@ -14,8 +17,8 @@ const (
 
 // Inode represents a file or directory's metadata
 type Inode struct {
-	Mode   uint32   // Unix-style permissions + file type (dir/reg)
-	Size   uint32   // Size in bytes
+	Mode   uint32               // Unix-style permissions + file type (dir/reg)
+	Size   uint32               // Size in bytes
 	Blocks [DirectBlocks]uint32 // Direct block pointers
 	// (Keeping it simple without indirect blocks for this scale)
 }
@@ -45,23 +48,23 @@ func DeserializeInode(b []byte) *Inode {
 
 // Unix-style permission helpers
 func (in *Inode) IsDir() bool {
-	return in.Mode&(1<<31) != 0 // use highest bit for dir flag
+	return in.Mode&dirMode != 0
 }
 
 func (in *Inode) SetDir(isDir bool) {
 	if isDir {
-		in.Mode |= (1 << 31)
+		in.Mode |= dirMode
 	} else {
-		in.Mode &= ^uint32(1 << 31)
+		in.Mode &^= dirMode
 	}
 }
 
 func (in *Inode) Permissions() uint16 {
-	return uint16(in.Mode & 0x0FFF) // bottom 12 bits for rwx (user, group, other)
+	return uint16(in.Mode & 0777)
 }
 
 func (in *Inode) SetPermissions(perms uint16) {
-	in.Mode = (in.Mode & 0xFFFFF000) | uint32(perms&0x0FFF)
+	in.Mode = (in.Mode &^ 0777) | uint32(perms&0777)
 }
 
 func (in *Inode) String() string {
@@ -73,9 +76,21 @@ func (in *Inode) String() string {
 	p := in.Permissions()
 	rwx := func(v uint16, shift int) string {
 		s := ""
-		if v&(4<<shift) != 0 { s += "r" } else { s += "-" }
-		if v&(2<<shift) != 0 { s += "w" } else { s += "-" }
-		if v&(1<<shift) != 0 { s += "x" } else { s += "-" }
+		if v&(4<<shift) != 0 {
+			s += "r"
+		} else {
+			s += "-"
+		}
+		if v&(2<<shift) != 0 {
+			s += "w"
+		} else {
+			s += "-"
+		}
+		if v&(1<<shift) != 0 {
+			s += "x"
+		} else {
+			s += "-"
+		}
 		return s
 	}
 	return fmt.Sprintf("%s%s%s%s %d", typeStr, rwx(p, 6), rwx(p, 3), rwx(p, 0), in.Size)
