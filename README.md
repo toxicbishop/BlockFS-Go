@@ -91,8 +91,8 @@ go vet ./...
 go build ./cmd/shell
 ```
 
-Tests use temporary images. See the [enhancement plan](docs/BlockFS-Go-Enhancement-Plan.md)
-for the implementation phases and source of the shell ideas.
+Tests use temporary images. The [enhancement plan](docs/BlockFS-Go-Enhancement-Plan.md)
+links each completed phase to its implementation and tests.
 
 ## Legacy examples
 
