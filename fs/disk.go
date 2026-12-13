@@ -8,7 +8,7 @@ import (
 )
 
 const (
-	BlockSize = 4096            // 4KB blocks
+	BlockSize = 4096             // 4KB blocks
 	DiskSize  = 10 * 1024 * 1024 // 10 MB default disk size
 	NumBlocks = DiskSize / BlockSize
 )
@@ -21,8 +21,11 @@ type Disk struct {
 
 // OpenDisk opens or creates a memory-mapped virtual disk
 func OpenDisk(path string) (*Disk, error) {
-	// Open file (create if not exists)
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0644)
+	return openDisk(path, os.O_RDWR|os.O_CREATE)
+}
+
+func openDisk(path string, flags int) (*Disk, error) {
+	f, err := os.OpenFile(path, flags, 0644)
 	if err != nil {
 		return nil, err
 	}
@@ -30,11 +33,17 @@ func OpenDisk(path string) (*Disk, error) {
 	// Ensure file is the correct size
 	info, err := f.Stat()
 	if err != nil {
+		f.Close()
 		return nil, err
 	}
 
+	if info.Size() > DiskSize || (flags&os.O_CREATE == 0 && info.Size() != DiskSize) {
+		f.Close()
+		return nil, fmt.Errorf("invalid disk size: expected %d bytes", DiskSize)
+	}
 	if info.Size() < DiskSize {
 		if err := f.Truncate(DiskSize); err != nil {
+			f.Close()
 			return nil, err
 		}
 	}
@@ -78,7 +87,7 @@ func (d *Disk) ReadBlock(blockIndex int) ([]byte, error) {
 	}
 	start := blockIndex * BlockSize
 	end := start + BlockSize
-	
+
 	// Return a copy so the caller doesn't accidentally modify the mmap directly without knowing
 	data := make([]byte, BlockSize)
 	copy(data, d.mmap[start:end])
@@ -93,10 +102,10 @@ func (d *Disk) WriteBlock(blockIndex int, data []byte) error {
 	if len(data) > BlockSize {
 		return fmt.Errorf("data exceeds block size")
 	}
-	
+
 	start := blockIndex * BlockSize
 	end := start + BlockSize
-	
+
 	// Zero out the block and then copy
 	for i := start; i < end; i++ {
 		d.mmap[i] = 0

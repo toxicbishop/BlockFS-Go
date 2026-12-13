@@ -1,5 +1,21 @@
 # BlockFS-Go Enhancement Plan
 
+## Implementation status
+
+All four phases are implemented. The sections below retain the original
+design and priorities. See the [README](../README.md) for current syntax,
+limits and an example session.
+
+| Phase | Implementation | Verification |
+| --- | --- | --- |
+| 1 | Command lexer, registry, help and validation in `cmd/shell` | Parser and dispatch tests |
+| 2 | Virtual paths in `fs/paths.go` and direct-block I/O in `fs/files.go` | Nested paths, invalid names, overwrite and truncation tests |
+| 3 | In-memory history and Tab completion using `golang.org/x/term`, plus operations in `fs/metadata.go` | Simulated arrow keys, quoted completion, copies, moves and owner permissions |
+| 4 | Bounded allocation, `df`, recursive removal and mount validation | Full disk, rollback, block reuse, remount and damaged image tests |
+
+Run `go test ./...` to repeat these checks. External command execution,
+host navigation, pipes and redirection operators remain outside the shell.
+
 ## Objective
 
 Improve **BlockFS-Go** by adopting selected command-line features from
@@ -19,7 +35,7 @@ Repositories: -
 
 ### 1.1 Better Command Parser --- High Priority
 
-BlockFS-Go currently parses input using:
+Before phase 1, BlockFS-Go parsed input using the following line.
 
 ``` go
 args := strings.Split(input, " ")
@@ -42,7 +58,7 @@ Expected usage:
 ``` text
 mkdir "My Documents"
 ls
-rm "My Documents"
+rm -r "My Documents"
 ```
 
 The lexer in Shell-using-GO is a useful reference for handling quotes
@@ -135,8 +151,8 @@ more useful as a filesystem simulator.
 
 ### Important Existing Limitation
 
-The current `Ls()`, `Mkdir()`, and `Rm()` implementations primarily
-operate on the root directory. A valuable improvement is to implement
+The original `Ls()`, `Mkdir()`, and `Rm()` implementations primarily
+operated on the root directory. A valuable improvement is to implement
 proper nested-directory traversal and maintain a current working
 directory.
 
@@ -180,23 +196,23 @@ filesystem should remain clear.
 
 ### Phase 1 --- Improve the CLI
 
--   [ ] Implement a command lexer/parser.
--   [ ] Support quoted names and escaped characters.
--   [ ] Introduce a command registry.
--   [ ] Add a `help` command.
--   [ ] Standardize command validation and error messages.
+-   [x] Implement a command lexer/parser.
+-   [x] Support quoted names and escaped characters.
+-   [x] Introduce a command registry.
+-   [x] Add a `help` command.
+-   [x] Standardize command validation and error messages.
 
 **Completion goal:** the CLI should parse commands reliably and be easy
 to extend.
 
 ### Phase 2 --- Make It a More Usable Filesystem
 
--   [ ] Implement file creation.
--   [ ] Implement file writing and reading.
--   [ ] Support nested directories.
--   [ ] Implement virtual `cd`.
--   [ ] Implement virtual `pwd`.
--   [ ] Ensure directory operations work with paths, not only root
+-   [x] Implement file creation.
+-   [x] Implement file writing and reading.
+-   [x] Support nested directories.
+-   [x] Implement virtual `cd`.
+-   [x] Implement virtual `pwd`.
+-   [x] Ensure directory operations work with paths, not only root
     entries.
 
 **Completion goal:** users should be able to create, navigate, read, and
@@ -204,23 +220,23 @@ modify files and directories in the virtual filesystem.
 
 ### Phase 3 --- Improve the Shell Experience
 
--   [ ] Add command history.
--   [ ] Add Up/Down arrow navigation.
--   [ ] Add command autocompletion.
--   [ ] Add file and directory name completion.
--   [ ] Implement copy and move operations.
--   [ ] Add file metadata display and permission management.
+-   [x] Add command history.
+-   [x] Add Up/Down arrow navigation.
+-   [x] Add command autocompletion.
+-   [x] Add file and directory name completion.
+-   [x] Implement copy and move operations.
+-   [x] Add file metadata display and permission management.
 
 **Completion goal:** make the interactive shell convenient and intuitive
 to use.
 
 ### Phase 4 --- Demonstrate Advanced OS Concepts
 
--   [ ] Add disk usage reporting.
--   [ ] Improve block allocation and reuse.
--   [ ] Implement safe recursive directory operations.
--   [ ] Add persistence and remount tests.
--   [ ] Add file integrity and error-recovery tests.
+-   [x] Add disk usage reporting.
+-   [x] Improve block allocation and reuse.
+-   [x] Implement safe recursive directory operations.
+-   [x] Add persistence and remount tests.
+-   [x] Add file integrity and error-recovery tests.
 
 **Completion goal:** strengthen the filesystem's correctness,
 reliability, and demonstration of operating-system concepts.

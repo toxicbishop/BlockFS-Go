@@ -1,6 +1,9 @@
 package fs
 
-import "fmt"
+import (
+	"fmt"
+	"math/bits"
+)
 
 // Bitmap manages a simple bit array to track free blocks
 type Bitmap struct {
@@ -18,13 +21,25 @@ func (b *Bitmap) Allocate() (int, error) {
 			for bit := 0; bit < 8; bit++ {
 				mask := byte(1 << bit)
 				if b.data[i]&mask == 0 {
-					b.data[i] |= mask
+					b.mark(i*8 + bit)
 					return i*8 + bit, nil
 				}
 			}
 		}
 	}
-	return -1, fmt.Errorf("no free space")
+	return -1, fmt.Errorf("insufficient disk space")
+}
+
+func (b *Bitmap) mark(i int) {
+	b.data[i/8] |= 1 << (i % 8)
+}
+
+func (b *Bitmap) freeCount() int {
+	free := 0
+	for _, v := range b.data {
+		free += bits.OnesCount8(^v)
+	}
+	return free
 }
 
 // Free sets the bit at the given index to 0.

@@ -1,251 +1,180 @@
 package fs
-import (
-	"fmt"
-)
 
+import (
+	"errors"
+	"fmt"
+	"os"
+)
 
 const (
 	SuperBlockIndex = 0
 	InodeTableStart = 1
 	InodeTableSize  = 5
-	DataBlockStart  = 6
-	
-	MaxInodes = (BlockSize / InodeSize) * InodeTableSize
+	DataBlockStart  = InodeTableStart + InodeTableSize
+	MaxInodes       = (BlockSize / InodeSize) * InodeTableSize
+	MaxFileSize     = DirectBlocks * BlockSize
 )
+
+// The tree caches directory links and metadata. File contents stay on disk.
+// Each mounted image is intended for a single shell.
+type node struct {
+	Inode
+	id       uint32
+	name     string
+	parent   *node
+	children []*node
+}
 
 type FileSystem struct {
 	disk   *Disk
 	bitmap *Bitmap
+	nodes  [MaxInodes]*node
+	cwd    *node
 }
 
-func FormatFS(path string) (*FileSystem, error) {
-	d, err := OpenDisk(path)
-	if err != nil {
-		return nil, err
-	}
+func newFS(d *Disk) *FileSystem {
+	return &FileSystem{disk: d, bitmap: NewBitmap(d.mmap[:NumBlocks/8])}
+}
 
-	// Read block 0 to setup bitmap (it should be all zeros since it's a new file)
-	blk0, err := d.ReadBlock(SuperBlockIndex)
+// OpenFS mounts an existing image or exclusively creates a new one.
+func OpenFS(path string) (*FileSystem, error) {
+	fs, err := MountFS(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return format(path, os.O_RDWR|os.O_CREATE|os.O_EXCL)
+	}
+	return fs, err
+}
+
+// FormatFS initializes a disk, erasing any previous contents.
+func FormatFS(path string) (*FileSystem, error) {
+	return format(path, os.O_RDWR|os.O_CREATE)
+}
+
+func format(path string, flags int) (*FileSystem, error) {
+	d, err := openDisk(path, flags)
 	if err != nil {
 		return nil, err
 	}
-	
-	bitmap := NewBitmap(blk0)
-	
-	// Mark Superblock and Inode tables as allocated
-	for i := 0; i < DataBlockStart; i++ {
-		bitmap.Allocate() 
+	clear(d.mmap)
+	fs := newFS(d)
+	for i := 0; i <= DataBlockStart; i++ {
+		fs.bitmap.mark(i)
 	}
-	
-	fs := &FileSystem{disk: d, bitmap: bitmap}
-	
-	// Create root directory at inode 0
-	rootInode := &Inode{}
-	rootInode.SetDir(true)
-	rootInode.SetPermissions(0755)
-	
-	// Allocate 1 data block for root dir entries
-	blk, err := fs.allocateBlock()
-	if err == nil {
-		rootInode.Blocks[0] = uint32(blk)
-	}
-	
-	fs.writeInode(0, rootInode)
-	fs.syncBitmap()
-	
+	root := &node{}
+	root.SetDir(true)
+	root.SetPermissions(0755)
+	root.Blocks[0] = DataBlockStart
+	fs.nodes[0], fs.cwd = root, root
+	fs.save(root)
 	return fs, nil
 }
 
 func MountFS(path string) (*FileSystem, error) {
-	d, err := OpenDisk(path)
+	d, err := openDisk(path, os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
-
-	blk0, err := d.ReadBlock(SuperBlockIndex)
-	if err != nil {
-		return nil, err
+	fs := newFS(d)
+	if err := fs.load(); err != nil {
+		d.Close()
+		return nil, fmt.Errorf("invalid virtual disk: %w", err)
 	}
-
-	bitmap := NewBitmap(blk0)
-	return &FileSystem{disk: d, bitmap: bitmap}, nil
+	fs.cwd = fs.nodes[0]
+	return fs, nil
 }
 
-func (fs *FileSystem) syncBitmap() {
-	fs.disk.WriteBlock(SuperBlockIndex, fs.bitmap.data)
+// Only internal, validated block and inode numbers index the mapped image.
+func (fs *FileSystem) block(id uint32) []byte {
+	return fs.disk.mmap[id*BlockSize : (id+1)*BlockSize]
 }
 
-func (fs *FileSystem) allocateBlock() (int, error) {
-	idx, err := fs.bitmap.Allocate()
-	if err != nil {
-		return -1, err
-	}
-	fs.syncBitmap()
-	return idx, nil
+func (fs *FileSystem) record(id uint32) []byte {
+	start := InodeTableStart*BlockSize + id*InodeSize
+	return fs.disk.mmap[start : start+InodeSize]
 }
 
-func (fs *FileSystem) freeBlock(idx int) {
-	fs.bitmap.Free(idx)
-	fs.syncBitmap()
+func (fs *FileSystem) save(n *node) {
+	copy(fs.record(n.id), n.Serialize())
 }
 
-func (fs *FileSystem) readInode(idx uint32) *Inode {
-	if idx >= MaxInodes {
-		return nil
-	}
-	blockIdx := InodeTableStart + (idx / (BlockSize / InodeSize))
-	offset := (idx % (BlockSize / InodeSize)) * InodeSize
-	
-	blk, _ := fs.disk.ReadBlock(int(blockIdx))
-	return DeserializeInode(blk[offset : offset+InodeSize])
-}
+func (fs *FileSystem) Close() error { return fs.disk.Close() }
 
-func (fs *FileSystem) writeInode(idx uint32, in *Inode) {
-	if idx >= MaxInodes {
-		return
+// Rebuild the tree from the root, checking for cycles and shared blocks
+// before allowing any mutations.
+func (fs *FileSystem) load() error {
+	used := NewBitmap(make([]byte, NumBlocks/8))
+	for i := 0; i < DataBlockStart; i++ {
+		used.mark(i)
 	}
-	blockIdx := InodeTableStart + (idx / (BlockSize / InodeSize))
-	offset := (idx % (BlockSize / InodeSize)) * InodeSize
-	
-	blk, _ := fs.disk.ReadBlock(int(blockIdx))
-	copy(blk[offset:offset+InodeSize], in.Serialize())
-	fs.disk.WriteBlock(int(blockIdx), blk)
-}
-
-func (fs *FileSystem) Close() error {
-	fs.syncBitmap()
-	return fs.disk.Close()
-}
-
-// Ls returns a list of directory entries in the root directory (simplified to root only for now)
-func (fs *FileSystem) Ls() []string {
-	root := fs.readInode(0)
-	if root == nil || !root.IsDir() {
-		return nil
-	}
-
-	var names []string
-	// Read the first direct block of the root directory
-	blkIdx := root.Blocks[0]
-	if blkIdx == 0 {
-		return names
-	}
-
-	blk, _ := fs.disk.ReadBlock(int(blkIdx))
-	// Parse DirEntries (32 bytes each)
-	for offset := 0; offset < BlockSize; offset += 32 {
-		entry := DeserializeDirEntry(blk[offset : offset+32])
-		if entry.InodeNum != 0 || entry.Name != "" {
-			names = append(names, entry.Name)
-		}
-	}
-	return names
-}
-
-// Mkdir creates a new directory in the root directory
-func (fs *FileSystem) Mkdir(name string) error {
-	root := fs.readInode(0)
-	if root == nil || !root.IsDir() {
-		return fmt.Errorf("root directory not found")
-	}
-
-	// 1. Find a free Inode (start from 1 since 0 is root)
-	var newInodeNum uint32 = 0
-	for i := uint32(1); i < MaxInodes; i++ {
-		in := fs.readInode(i)
-		if in != nil && in.Mode == 0 { // Empty inode
-			newInodeNum = i
-			break
-		}
-	}
-	if newInodeNum == 0 {
-		return fmt.Errorf("no free inodes")
-	}
-
-	// 2. Initialize new directory Inode
-	newDir := &Inode{}
-	newDir.SetDir(true)
-	newDir.SetPermissions(0755)
-	
-	// Allocate a block for the new directory's contents
-	blkIdx, err := fs.allocateBlock()
-	if err != nil {
+	if err := fs.loadNode(&node{}, used); err != nil {
 		return err
 	}
-	newDir.Blocks[0] = uint32(blkIdx)
-	fs.writeInode(newInodeNum, newDir)
-
-	// 3. Add entry to root directory
-	rootBlkIdx := root.Blocks[0]
-	rootBlk, _ := fs.disk.ReadBlock(int(rootBlkIdx))
-	
-	entryAdded := false
-	for offset := 0; offset < BlockSize; offset += 32 {
-		entry := DeserializeDirEntry(rootBlk[offset : offset+32])
-		if entry.InodeNum == 0 && entry.Name == "" { // Free slot
-			newEntry := DirEntry{InodeNum: newInodeNum, Name: name}
-			copy(rootBlk[offset:offset+32], SerializeDirEntry(newEntry))
-			entryAdded = true
-			break
+	for i := range NumBlocks {
+		if fs.bitmap.IsAllocated(i) != used.IsAllocated(i) {
+			return fmt.Errorf("bitmap mismatch at block %d", i)
 		}
 	}
-	
-	if !entryAdded {
-		return fmt.Errorf("root directory full")
+	for i, n := range fs.nodes {
+		if n == nil && DeserializeInode(fs.record(uint32(i))).Mode != 0 {
+			return fmt.Errorf("unreachable inode %d", i)
+		}
 	}
-	
-	fs.disk.WriteBlock(int(rootBlkIdx), rootBlk)
 	return nil
 }
 
-// Rm removes a file or directory from the root directory
-func (fs *FileSystem) Rm(name string, recursive bool) error {
-	root := fs.readInode(0)
-	if root == nil || !root.IsDir() {
-		return fmt.Errorf("root directory not found")
+func (fs *FileSystem) loadNode(n *node, used *Bitmap) error {
+	if n.id >= MaxInodes || fs.nodes[n.id] != nil {
+		return errors.New("invalid or repeated inode")
 	}
-
-	rootBlkIdx := root.Blocks[0]
-	rootBlk, _ := fs.disk.ReadBlock(int(rootBlkIdx))
-	
-	var targetInodeNum uint32 = 0
-	var entryOffset int = -1
-
-	// Find the entry
-	for offset := 0; offset < BlockSize; offset += 32 {
-		entry := DeserializeDirEntry(rootBlk[offset : offset+32])
-		if entry.Name == name {
-			targetInodeNum = entry.InodeNum
-			entryOffset = offset
-			break
+	fs.nodes[n.id] = n
+	n.Inode = *DeserializeInode(fs.record(n.id))
+	if n.Size > MaxFileSize || (n.id == 0 && !n.IsDir()) {
+		return fmt.Errorf("bad inode %d", n.id)
+	}
+	if n.Mode&^0777 != regularMode && n.Mode&^0777 != dirMode {
+		return fmt.Errorf("invalid mode at inode %d", n.id)
+	}
+	count := (int(n.Size) + BlockSize - 1) / BlockSize
+	if n.IsDir() {
+		count = 1
+	}
+	for i, b := range n.Blocks {
+		if i >= count && b == 0 {
+			continue
 		}
-	}
-
-	if targetInodeNum == 0 {
-		return fmt.Errorf("no such file or directory")
-	}
-
-	targetInode := fs.readInode(targetInodeNum)
-	if targetInode.IsDir() && !recursive {
-		return fmt.Errorf("is a directory (use -r to remove)")
-	}
-
-	// Free all allocated direct blocks for the inode
-	for i := 0; i < DirectBlocks; i++ {
-		blk := targetInode.Blocks[i]
-		if blk != 0 {
-			fs.freeBlock(int(blk))
+		if i >= count || b >= NumBlocks || used.IsAllocated(int(b)) {
+			return fmt.Errorf("invalid block %d at inode %d", b, n.id)
 		}
+		used.mark(int(b))
 	}
-
-	// Clear the inode (set mode to 0)
-	targetInode.Mode = 0
-	fs.writeInode(targetInodeNum, targetInode)
-
-	// Remove from root directory
-	emptyEntry := DirEntry{InodeNum: 0, Name: ""}
-	copy(rootBlk[entryOffset:entryOffset+32], SerializeDirEntry(emptyEntry))
-	fs.disk.WriteBlock(int(rootBlkIdx), rootBlk)
-
+	if !n.IsDir() {
+		return nil
+	}
+	data := fs.block(n.Blocks[0])
+	for off := 0; off < BlockSize; off += entrySize {
+		e := DeserializeDirEntry(data[off : off+entrySize])
+		if e == (DirEntry{}) {
+			continue
+		}
+		if !validName(e.Name) || n.child(e.Name) != nil {
+			return errors.New("invalid or duplicate directory entry")
+		}
+		child := &node{id: e.InodeNum, name: e.Name, parent: n}
+		if err := fs.loadNode(child, used); err != nil {
+			return err
+		}
+		n.children = append(n.children, child)
+	}
+	// Older images left directory sizes at zero.
+	size := uint32(len(n.children) * entrySize)
+	if n.Size != 0 && n.Size != size {
+		return fmt.Errorf("invalid directory size at inode %d", n.id)
+	}
+	n.Size = size
 	return nil
+}
+
+// FreeBlocks counts only addressable disk blocks, excluding metadata.
+func (fs *FileSystem) FreeBlocks() int {
+	return fs.bitmap.freeCount()
 }
